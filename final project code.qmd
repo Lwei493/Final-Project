@@ -1,0 +1,333 @@
+---
+title: "Final project coda"
+author: "Lai Wei"
+format:
+  html:
+    embed-resources: true
+editor: visual
+---
+
+# Load package
+```{r}
+#| message: false
+#| warning: false
+library(readr)
+library(dplyr)
+library(tidyr)
+library(survey)
+library(modelsummary)
+library(broom)
+library(ggplot2)
+```
+
+# Read data
+```{r}
+## Na: "" = Did not see question；"-99" = Chose not to answer；"98" = Unsure
+
+df <- read_csv("nonprofit-survey-spring-2021-puf.csv", 
+               show_col_types = FALSE, na = c("", "-99", "98")
+               )
+
+## check the dimensions
+cat("Data dimensions：", nrow(df), "rows x", ncol(df), "columns\n")
+```
+# Data Processing
+## 1. Keep relevant columns
+```{r}
+keep_vars <- c(
+  "ResponseId",                    # Unique ID for tracking observations
+  "weight_complete_partials",      # Weight for main model
+  "weight_complete_only",          # Weight for sensitivity analysis
+  "BoardStaffDEM_1_2",             # Core IV: board women proportion (12 categories)
+  "BoardStaffDEM_2_2",             # Core DV: staff women proportion (12 categories)
+  "BCgender",                      # Robustness IV: board chair gender
+  "SizeStrata",                    # Control: organization size
+  "subsector",                     # Control: field/subsector
+  "CensusRegion4",                 # Control: 4-category region
+  "MAV_Urban_Rural_Oth_cat"        # Control: urban/rural classification
+)
+
+df1 <- df %>% select(all_of(keep_vars))
+
+cat("Data dimensions after selecting columns:", nrow(df1), "rows x", ncol(df1), "columns\n")
+```
+
+### Check key variables
+```{r}
+## Purpose: before fitting any model, confirm that
+#   BoardStaffDEM_1_2 / BoardStaffDEM_2_2 are coded 1-12;
+#   BCgender has meaningful categories;
+#   control variables have the expected number of levels;
+#   weights look reasonable (no negative or extreme values).
+
+## Core independent variable: board women proportion (12 categories)
+print(table(df1$BoardStaffDEM_1_2, useNA = "always"))
+
+## Core dependent variable: paid staff women proportion (12 categories)
+print(table(df1$BoardStaffDEM_2_2, useNA = "always"))
+
+## Robustness independent variable: board chair gender
+print(table(df1$BCgender, useNA = "always"))
+
+## Control variable 1: organization size
+size_levels <- c("<$100,000", "$100,000-$499,999", "$500,000-$999,999", "$1 million-$9,999,999", 
+                 "$10 million and above"
+                 )
+print(table(factor(df1$SizeStrata, levels = size_levels), useNA = "always"))
+
+## Control variable 2: field (subsector)
+print(table(df1$subsector, useNA = "always"))
+
+## Control variable 3: census region (4 categories)
+print(table(df1$CensusRegion4, useNA = "always"))
+
+## Control variable 4: urban / rural classification
+print(table(df1$MAV_Urban_Rural_Oth_cat, useNA = "always"))
+
+## Weight inspection
+summary(df1$weight_complete_partials)
+
+summary(df1$weight_complete_only)
+```
+
+## 2. Convert 12 percentage categories to interval midpoints
+```{r}
+# Midpoints: e.g., 1-10% -> 5.5%; 11-20% -> 15.5%.
+
+midpoint_12 <- function(x) {
+  c(0, 5.5, 15.5, 25.5, 35.5, 45.5, 55.5, 65.5, 75.5, 85.5, 95, 100)[x]
+  }
+
+df2 <- df1 %>%
+  mutate(
+    board_women_mid = midpoint_12(BoardStaffDEM_1_2),
+
+    staff_women_mid = midpoint_12(BoardStaffDEM_2_2),
+
+    staff_ord = factor(BoardStaffDEM_2_2, ordered = TRUE)
+    ## Ordered factor of the 12 DV categories for the ordered logit robustness check
+    )
+```
+
+## 3. Convert control variables to factors
+```{r}
+df3 <- df2 %>%
+  mutate(
+    sizestrata_f = factor(SizeStrata, levels = size_levels),   # organization size
+    subsector_f = factor(subsector),                # field
+    region_f    = factor(CensusRegion4),            # region
+    urbanrural_f = factor(MAV_Urban_Rural_Oth_cat), # urban / rural location
+  )
+```
+
+## 4. Construct the estimation sample
+```{r}
+# Define variable lists for each model
+vars_main <- c(
+  "weight_complete_partials",     
+  "BoardStaffDEM_1_2",            
+  "BoardStaffDEM_2_2",            
+  "SizeStrata",                   
+  "subsector",                    
+  "CensusRegion4",                
+  "MAV_Urban_Rural_Oth_cat"      
+)
+
+vars_robust1 <- c(
+  "weight_complete_partials",     
+  "BCgender",                    
+  "BoardStaffDEM_2_2",            
+  "SizeStrata",                  
+  "subsector",                   
+  "CensusRegion4",               
+  "MAV_Urban_Rural_Oth_cat"      
+)
+
+vars_sensitivity <- c(
+  "weight_complete_only",          
+  "BoardStaffDEM_1_2",             
+  "BoardStaffDEM_2_2",            
+  "SizeStrata",                   
+  "subsector",                    
+  "CensusRegion4",
+  "MAV_Urban_Rural_Oth_cat"
+)
+
+# Main Model: drop NAs based on vars_main
+df_main <- df3 %>% drop_na(all_of(vars_main))
+
+# Robustness 1 (Gender): 
+# First, remove genders 3,4,5 in df3 to create valid BCgender
+# Then, drop NAs based on vars_robust1
+df_robust1 <- df3 %>%
+  mutate(
+    BCgender = ifelse(BCgender %in% c(3, 4, 5), NA, BCgender),
+    bcgender_f = factor(BCgender) 
+  ) %>%
+  drop_na(all_of(vars_robust1))
+
+# Sensitivity Model: 
+# Filter for valid weights > 0 (automatically removes NA and 0)
+df_sensitivity <- df3 %>%
+  filter(weight_complete_only > 0) %>%
+  drop_na(all_of(vars_sensitivity))
+
+# Print the Sample Sizes
+cat("1. Main Model N =", nrow(df_main), "\n")
+cat("2. Robustness (Gender) N =", nrow(df_robust1), "\n")
+cat("3. Sensitivity Analysis N =", nrow(df_sensitivity), "\n")
+```
+
+# Declare survey design
+```{r}
+#   The dataset is based on a complex survey with weights. 
+#   Using standard lm() will yield incorrect standard errors.
+#   svydesign() tells R to account for the weights when calculating variances.
+
+# Design for the main model
+des_main <- svydesign(
+  ids     = ~1,
+  weights = ~weight_complete_partials,
+  data    = df_main
+  )
+
+# Design for the robustness test 1
+des_robust1 <- svydesign(
+  ids     = ~1,
+  weights = ~weight_complete_partials,
+  data    = df_robust1
+  )
+
+
+# Design for the sensitivity analysis
+des_sensitivity <- svydesign(
+  ids     = ~1,
+  weights = ~weight_complete_only,
+  data    = df_sensitivity
+  )
+```
+
+# Main model
+```{r}
+# Survey Generalized Linear Model
+ml_main <- svyglm(
+  staff_women_mid ~ board_women_mid + sizestrata_f + subsector_f + region_f + urbanrural_f,
+  design = des_main
+  )
+
+# Extract the core coefficient (board_women_mid) with 95% CI
+main_coef <- tidy(ml_main, conf.int = TRUE) %>%
+  filter(term == "board_women_mid") %>%
+  mutate(model = "Main: Weighted LM")
+
+print(main_coef)
+```
+
+# Robustness Check 
+## 1. Replace IV with BCgender
+```{r}
+# Purpose: Check if the association holds when using a potentially more "objective" measure (chair gender) to mitigate common-method bias.
+
+ml_robust1<- svyglm(
+  staff_women_mid ~ bcgender_f + sizestrata_f + subsector_f + region_f + urbanrural_f,
+  design = des_robust1
+  )
+
+# Extract the coefficient
+robust1_coef <- tidy(ml_robust1, conf.int = TRUE) %>%
+  filter(grepl("^bcgender_f", term)) %>%
+  mutate(model = "Robustness: BCgender")
+
+print(robust1_coef)
+```
+
+## 2. Robustness Check (keeps the dependent variable in its 12 ordered categories and Weighted Ordered Logit)
+```{r}
+# Purpose: Check robustness against the midpoint conversion assumption.
+# Use the ordered factor `staff_ord` (12 categories) as the DV.
+
+ml_robust2 <- svyolr(
+  staff_ord ~ board_women_mid + sizestrata_f + subsector_f + region_f + urbanrural_f,
+  design = des_main
+  )
+
+# Extract the core coefficient
+robust2_coef <- tidy(ml_robust2) %>%
+  filter(term == "board_women_mid") %>%
+  mutate(model = "Robustness: Ordered Logit")
+
+print(robust2_coef)
+```
+
+# Sensitivity Analysis (Complete Surveys Only)
+```{r}
+# Purpose: Check if including partially complete surveys changes the main conclusion.
+
+ml_sen <- svyglm(
+  staff_women_mid ~ board_women_mid + sizestrata_f + subsector_f + region_f + urbanrural_f,
+  design = des_sensitivity
+  )
+
+sen_coef <- tidy(ml_sen, conf.int = TRUE) %>%
+  filter(term == "board_women_mid") %>%
+  mutate(model = "Sensitivity: Complete Only")
+
+print(sen_coef)
+```
+
+# Figure 1
+```{r}
+# Purpose: Visually compare the core coefficient across the main model and the complete-sample sensitivity analysis.
+
+plot_df <- main_coef %>%
+  bind_rows(sen_coef)
+
+ggplot(plot_df, aes(x = estimate, y = model)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(xmin = conf.low, xmax = conf.high), width = 0.15, orientation = "y") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  scale_y_discrete(labels = c(
+    "Main Model",
+    "Sensitivity Analysis"
+  )) +
+  labs(
+    x = "Estimated association (percentage points)",
+    y = NULL
+  ) +
+  theme_classic(base_size = 12)
+
+ggsave("Figure1.png", width = 7, height = 2.5, dpi = 300)
+```
+
+# Table 1
+```{r}
+modelsummary(
+  list(
+    "(1) Main"          = ml_main,
+    "(2) Gender"        = ml_robust1,
+    "(3) Ord. Logit"    = ml_robust2,
+    "(4) Sensitivity"   = ml_sen
+  ),
+
+    coef_map = c(
+    "board_women_mid" = "Board Women Prop.",  
+    "bcgender_f2"     = "Female Chair"        
+  ),
+  
+  coef_omit = "(Intercept)", 
+  gof_map = "nobs",
+  statistic = "std.error",
+  stars = c('*' = .05, '**' = .01, '***' = .001),
+  output = "Table 1.docx"
+)
+```
+
+
+
+
+
+
+
+
+
+
