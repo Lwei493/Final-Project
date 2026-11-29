@@ -1,5 +1,5 @@
 ---
-title: "Final project coda"
+title: "Final project code 506"
 author: "Lai Wei"
 format:
   html:
@@ -8,6 +8,7 @@ editor: visual
 ---
 
 # Load package
+
 ```{r}
 #| message: false
 #| warning: false
@@ -21,6 +22,7 @@ library(ggplot2)
 ```
 
 # Read data
+
 ```{r}
 ## Na: "" = Did not see question；"-99" = Chose not to answer；"98" = Unsure
 
@@ -31,8 +33,11 @@ df <- read_csv("nonprofit-survey-spring-2021-puf.csv",
 ## check the dimensions
 cat("Data dimensions：", nrow(df), "rows x", ncol(df), "columns\n")
 ```
+
 # Data Processing
+
 ## 1. Keep relevant columns
+
 ```{r}
 keep_vars <- c(
   "ResponseId",                    # Unique ID for tracking observations
@@ -53,6 +58,7 @@ cat("Data dimensions after selecting columns:", nrow(df1), "rows x", ncol(df1), 
 ```
 
 ### Check key variables
+
 ```{r}
 ## Purpose: before fitting any model, confirm that
 #   BoardStaffDEM_1_2 / BoardStaffDEM_2_2 are coded 1-12;
@@ -91,6 +97,7 @@ summary(df1$weight_complete_only)
 ```
 
 ## 2. Convert 12 percentage categories to interval midpoints
+
 ```{r}
 # Midpoints: e.g., 1-10% -> 5.5%; 11-20% -> 15.5%.
 
@@ -110,6 +117,7 @@ df2 <- df1 %>%
 ```
 
 ## 3. Convert control variables to factors
+
 ```{r}
 df3 <- df2 %>%
   mutate(
@@ -121,6 +129,7 @@ df3 <- df2 %>%
 ```
 
 ## 4. Construct the estimation sample
+
 ```{r}
 # Define variable lists for each model
 vars_main <- c(
@@ -179,6 +188,7 @@ cat("3. Sensitivity Analysis N =", nrow(df_sensitivity), "\n")
 ```
 
 # Declare survey design
+
 ```{r}
 #   The dataset is based on a complex survey with weights. 
 #   Using standard lm() will yield incorrect standard errors.
@@ -208,6 +218,7 @@ des_sensitivity <- svydesign(
 ```
 
 # Main model
+
 ```{r}
 # Survey Generalized Linear Model
 ml_main <- svyglm(
@@ -223,8 +234,10 @@ main_coef <- tidy(ml_main, conf.int = TRUE) %>%
 print(main_coef)
 ```
 
-# Robustness Check 
+# Robustness Check
+
 ## 1. Replace IV with BCgender
+
 ```{r}
 # Purpose: Check if the association holds when using a potentially more "objective" measure (chair gender) to mitigate common-method bias.
 
@@ -242,6 +255,7 @@ print(robust1_coef)
 ```
 
 ## 2. Robustness Check (keeps the dependent variable in its 12 ordered categories and Weighted Ordered Logit)
+
 ```{r}
 # Purpose: Check robustness against the midpoint conversion assumption.
 # Use the ordered factor `staff_ord` (12 categories) as the DV.
@@ -260,6 +274,7 @@ print(robust2_coef)
 ```
 
 # Sensitivity Analysis (Complete Surveys Only)
+
 ```{r}
 # Purpose: Check if including partially complete surveys changes the main conclusion.
 
@@ -276,6 +291,7 @@ print(sen_coef)
 ```
 
 # Figure 1
+
 ```{r}
 # Purpose: Visually compare the core coefficient across the main model and the complete-sample sensitivity analysis.
 
@@ -300,6 +316,7 @@ ggsave("Figure1.png", width = 7, height = 2.5, dpi = 300)
 ```
 
 # Table 1
+
 ```{r}
 modelsummary(
   list(
@@ -321,13 +338,3 @@ modelsummary(
   output = "Table 1.docx"
 )
 ```
-
-
-
-
-
-
-
-
-
-
